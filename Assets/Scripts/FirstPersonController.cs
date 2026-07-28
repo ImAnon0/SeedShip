@@ -6,7 +6,10 @@ public class FirstPersonController : MonoBehaviour
 
     [SerializeField] private float moveSpeed = 5f;
     [SerializeField] private float gravity = -9.81f;
+    [SerializeField] private Transform playerCamera;
+    [SerializeField] private float lookSensitivity = 0.1f;
 
+    private float verticalLookRotation;
     private float verticalVelocity;
 
     private CharacterController characterController;
@@ -21,6 +24,9 @@ public class FirstPersonController : MonoBehaviour
         playerInput = GetComponent<PlayerInput>();
         moveAction = playerInput.actions.FindAction("Move", true);
         lookAction = playerInput.actions.FindAction("Look", true);
+
+        Cursor.lockState = CursorLockMode.Locked;
+        Cursor.visible = false;
     }
 
     // Update is called once per frame
@@ -46,5 +52,23 @@ public class FirstPersonController : MonoBehaviour
             horizontalMovement + Vector3.up * verticalVelocity;
 
         characterController.Move(finalMovement * Time.deltaTime);
+
+        HandleLook();
+    }
+
+    private void HandleLook()
+    {
+        Vector2 lookInput = lookAction.ReadValue<Vector2>();
+
+        float horizontalLook = lookInput.x * lookSensitivity;
+        float verticalLook = lookInput.y * lookSensitivity;
+
+        transform.Rotate(Vector3.up * horizontalLook);
+
+        verticalLookRotation -= verticalLook;
+        verticalLookRotation = Mathf.Clamp(verticalLookRotation, -85f, 85f);
+
+        playerCamera.localRotation =
+            Quaternion.Euler(verticalLookRotation, 0f, 0f);
     }
 }
