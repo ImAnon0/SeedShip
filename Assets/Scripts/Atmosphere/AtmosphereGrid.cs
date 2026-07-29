@@ -3,9 +3,10 @@ using System.Collections.Generic;
 
 public class AtmosphereGrid : MonoBehaviour
 {
+    public float CellSize => cellSize;
+
     [SerializeField] private float cellSize = 1f;
     [SerializeField] private Transform trackedTransform;
-    [SerializeField] private Transform debugCellMarker;
 
     private Dictionary<Vector3Int, AtmosphereCell> cells;
 
@@ -143,6 +144,11 @@ public class AtmosphereGrid : MonoBehaviour
 
     public RoomScanResult ScanRoom(Vector3Int startingPosition)
     {
+        if (activeLeakMarker != null)
+        {
+            activeLeakMarker.SetActive(false);
+        }
+
         RoomScanResult result = new RoomScanResult();
 
         if (!TryGetCell(startingPosition, out AtmosphereCell startingCell))
@@ -216,9 +222,7 @@ public class AtmosphereGrid : MonoBehaviour
         return result;
     }
 
-    private void ShowLeakMarker(
-    Vector3Int leakingCellPosition,
-    Vector3Int missingNeighbourPosition)
+    private void ShowLeakMarker(Vector3Int leakingCellPosition, Vector3Int missingNeighbourPosition)
     {
         if (activeLeakMarker == null)
         {
@@ -247,5 +251,7 @@ public class AtmosphereGrid : MonoBehaviour
         activeLeakMarker.transform.position =
             CellToWorldCenter(leakingCellPosition) +
             leakDirection * (cellSize * 0.35f);
+
+        activeLeakMarker.SetActive(true);
     }
 }
