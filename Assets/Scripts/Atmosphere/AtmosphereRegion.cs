@@ -3,7 +3,7 @@ using UnityEngine;
 
 public class AtmosphereRegion
 {
-    public int Id { get; }
+    public int DebugId { get; }
 
     public HashSet<Vector3Int> Cells { get; }
 
@@ -29,7 +29,7 @@ public class AtmosphereRegion
         float pressureKPa,
         float oxygenFraction)
     {
-        Id = id;
+        DebugId = id;
 
         Cells =
             new HashSet<Vector3Int>(

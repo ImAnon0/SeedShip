@@ -15,11 +15,24 @@ public class AtmosphereGrid : MonoBehaviour
     [Range(0f, 1f)]
     private float debugFillOxygenFraction = 0.21f;
 
+    [Header("Exterior Atmosphere")]
+    [SerializeField]
+    private float ambientPressureKPa = 60f;
+
+    [SerializeField]
+    [Range(0f, 1f)]
+    private float ambientOxygenFraction = 0f;
+
     private WorldGrid worldGrid;
     private Dictionary<Vector3Int, AtmosphereCell> cells;
     private GameObject activeLeakMarker;
     private Dictionary<Vector3Int, AtmosphereRegion>
     regionByCell;
+
+    private ExteriorAtmosphereRegion exteriorRegion;
+
+    public ExteriorAtmosphereRegion ExteriorRegion =>
+        exteriorRegion;
 
     private int nextRegionId = 1;
 
@@ -52,15 +65,11 @@ public class AtmosphereGrid : MonoBehaviour
 
         regionByCell =
             new Dictionary<Vector3Int, AtmosphereRegion>();
-    }
 
-    private void Update()
-    {
-        Vector3Int currentCell =
-            WorldToCell(trackedTransform.position);
-
-        Vector3 currentCellCenter =
-            CellToWorldCenter(currentCell);
+        exteriorRegion =
+            new ExteriorAtmosphereRegion(
+                ambientPressureKPa,
+                ambientOxygenFraction);
     }
 
     public AtmosphereCell GetOrCreateCell(Vector3Int cellPosition)
@@ -127,6 +136,27 @@ public class AtmosphereGrid : MonoBehaviour
     public bool TryGetCell(Vector3Int cellPosition, out AtmosphereCell existingCell)
     {
         return cells.TryGetValue(cellPosition, out existingCell);
+    }
+
+    public bool TryGetRegionAtCell(
+    Vector3Int cellPosition,
+    out AtmosphereRegion region)
+    {
+        return regionByCell.TryGetValue(
+            cellPosition,
+            out region);
+    }
+
+    public bool TryGetRegionAtWorldPosition(
+        Vector3 worldPosition,
+        out AtmosphereRegion region)
+    {
+        Vector3Int cellPosition =
+            WorldToCell(worldPosition);
+
+        return TryGetRegionAtCell(
+            cellPosition,
+            out region);
     }
 
     public RoomScanResult ScanRoom(
@@ -620,13 +650,24 @@ public class AtmosphereGrid : MonoBehaviour
                 overlapFraction;
         }
 
-        float newPressure = 0f;
-        float newOxygenFraction = 0f;
+        float newPressure;
+        float newOxygenFraction;
 
-        if (scanResult.isSealed &&
-            scanResult.volume > 0f &&
-            transferredGasUnits > 0f)
+        if (!scanResult.isSealed)
         {
+            // Exposed regions equalise with
+            // the planet's exterior atmosphere.
+            newPressure =
+                exteriorRegion.PressureKPa;
+
+            newOxygenFraction =
+                exteriorRegion.OxygenFraction;
+        }
+        else if (scanResult.volume > 0f &&
+                 transferredGasUnits > 0f)
+        {
+            // Existing sealed atmosphere is
+            // transferred during splits and merges.
             newPressure =
                 transferredGasUnits /
                 scanResult.volume;
@@ -635,12 +676,15 @@ public class AtmosphereGrid : MonoBehaviour
                 transferredOxygenUnits /
                 transferredGasUnits;
         }
-
-        // Exposed regions currently vent instantly.
-        if (!scanResult.isSealed)
+        else
         {
-            newPressure = 0f;
-            newOxygenFraction = 0f;
+            // A newly sealed room traps the
+            // surrounding planetary atmosphere.
+            newPressure =
+                exteriorRegion.PressureKPa;
+
+            newOxygenFraction =
+                exteriorRegion.OxygenFraction;
         }
 
         AtmosphereRegion newRegion =
@@ -690,11 +734,11 @@ public class AtmosphereGrid : MonoBehaviour
     {
         Debug.Log(
             $"{regionName} | " +
-            $"Region ID: {region.Id} | " +
+            $"Region ID: {region.DebugId} | " +
             $"Start: {startingCell} | " +
             $"Sealed: {region.IsSealed} | " +
             $"Cells: {region.Cells.Count} | " +
-            $"Volume: {region.Volume:0.0} m³ | " +
+            $"Volume: {region.Volume:0.0} m3 | " +
             $"Pressure: {region.PressureKPa:0.0} kPa | " +
             $"Oxygen: {region.OxygenFraction * 100f:0.0}%");
     }
@@ -744,7 +788,7 @@ public class AtmosphereGrid : MonoBehaviour
         if (!region.IsSealed)
         {
             Debug.LogWarning(
-                $"Region {region.Id} is exposed and " +
+                $"Region {region.DebugId} is exposed and " +
                 $"cannot retain pressure.");
 
             return;
@@ -755,7 +799,7 @@ public class AtmosphereGrid : MonoBehaviour
             debugFillOxygenFraction);
 
         Debug.Log(
-            $"Filled region {region.Id}: " +
+            $"Filled region {region.DebugId}: " +
             $"{region.PressureKPa:0.0} kPa, " +
             $"{region.OxygenFraction * 100f:0.0}% oxygen.");
     }
