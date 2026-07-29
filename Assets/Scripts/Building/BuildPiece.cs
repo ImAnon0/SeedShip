@@ -34,16 +34,8 @@ public abstract class BuildPiece : MonoBehaviour
 
     protected void RescanAtmosphere()
     {
-        Vector3Int startingCell =
-            atmosphereGrid.GetBuildTileCentreCell(
-                buildTilePosition);
-
-        RoomScanResult result =
-            atmosphereGrid.ScanRoom(startingCell);
-
-        Debug.Log(
-            $"Room sealed: {result.isSealed}, " +
-            $"Cells: {result.cellCount}, " +
-            $"Volume: {result.volume}");
+        atmosphereGrid.ScanBoundaryRegions(
+            buildTilePosition,
+            placedDirection);
     }
 }

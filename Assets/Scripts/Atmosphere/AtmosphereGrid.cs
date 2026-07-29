@@ -114,35 +114,45 @@ public class AtmosphereGrid : MonoBehaviour
         return cells.TryGetValue(cellPosition, out existingCell);
     }
 
-    public RoomScanResult ScanRoom(Vector3Int startingPosition)
+    public RoomScanResult ScanRoom(
+    Vector3Int startingPosition,
+    bool showLeakMarker = true)
     {
-        if (activeLeakMarker != null)
+        if (showLeakMarker &&
+            activeLeakMarker != null)
         {
             activeLeakMarker.SetActive(false);
         }
 
-        RoomScanResult result = new RoomScanResult();
+        RoomScanResult result =
+            new RoomScanResult();
 
-        if (!TryGetCell(startingPosition, out AtmosphereCell startingCell))
+        if (!TryGetCell(
+                startingPosition,
+                out AtmosphereCell startingCell))
         {
             result.isSealed = false;
             return result;
         }
 
-        Queue<Vector3Int> cellsToCheck = new Queue<Vector3Int>();
-        HashSet<Vector3Int> visitedCells = new HashSet<Vector3Int>();
+        Queue<Vector3Int> cellsToCheck =
+            new Queue<Vector3Int>();
 
         cellsToCheck.Enqueue(startingPosition);
-        visitedCells.Add(startingPosition);
+        result.visitedCells.Add(startingPosition);
+
+        bool foundLeak = false;
 
         while (cellsToCheck.Count > 0)
         {
-            Vector3Int currentPosition = cellsToCheck.Dequeue();
+            Vector3Int currentPosition =
+                cellsToCheck.Dequeue();
 
             AtmosphereCell currentCell =
                 cells[currentPosition];
 
-            foreach (CellDirection direction in allDirections)
+            foreach (CellDirection direction
+                     in allDirections)
             {
                 if (currentCell.IsFaceSealed(direction))
                 {
@@ -150,43 +160,61 @@ public class AtmosphereGrid : MonoBehaviour
                 }
 
                 Vector3Int neighbourPosition =
-                    GetNeighbourPosition(currentPosition, direction);
+                    GetNeighbourPosition(
+                        currentPosition,
+                        direction);
 
                 if (!TryGetCell(
                         neighbourPosition,
                         out AtmosphereCell neighbourCell))
                 {
-                    ShowLeakMarker(
-                        currentPosition,
-                        neighbourPosition);
+                    if (!foundLeak)
+                    {
+                        foundLeak = true;
 
-                    Debug.Log(
-                        $"Atmosphere leak: cell {currentPosition} " +
-                        $"is open toward {direction}. " +
-                        $"Missing neighbour: {neighbourPosition}");
+                        result.hasLeak = true;
+                        result.leakingCellPosition =
+                            currentPosition;
 
-                    result.isSealed = false;
-                    result.cellCount = visitedCells.Count;
-                    result.volume =
-                        visitedCells.Count *
-                        CellSize *
-                        CellSize *
-                        CellSize;
+                        result.missingNeighbourPosition =
+                            neighbourPosition;
 
-                    return result;
+                        if (showLeakMarker)
+                        {
+                            ShowLeakMarker(
+                                currentPosition,
+                                neighbourPosition);
+
+                            Debug.Log(
+                                $"Atmosphere leak: cell " +
+                                $"{currentPosition} is open " +
+                                $"toward {direction}. " +
+                                $"Missing neighbour: " +
+                                $"{neighbourPosition}");
+                        }
+                    }
+
+                    continue;
                 }
 
-                if (visitedCells.Add(neighbourPosition))
+                bool newlyDiscovered =
+                    result.visitedCells.Add(
+                        neighbourPosition);
+
+                if (newlyDiscovered)
                 {
-                    cellsToCheck.Enqueue(neighbourPosition);
+                    cellsToCheck.Enqueue(
+                        neighbourPosition);
                 }
             }
         }
 
-        result.isSealed = true;
-        result.cellCount = visitedCells.Count;
+        result.isSealed = !foundLeak;
+        result.cellCount =
+            result.visitedCells.Count;
+
         result.volume =
-            visitedCells.Count *
+            result.cellCount *
             CellSize *
             CellSize *
             CellSize;
@@ -359,5 +387,158 @@ public class AtmosphereGrid : MonoBehaviour
                     isSealed);
             }
         }
+    }
+
+    public Vector3Int GetBuildTileFaceCentreCell(
+    Vector3Int tilePosition,
+    CellDirection direction)
+    {
+        int tileSize =
+            worldGrid.BuildTileSizeInCells;
+
+        int centreOffset =
+            tileSize / 2;
+
+        Vector3Int minimumCell =
+            worldGrid.BuildTileToMinimumAtmosphereCell(
+                tilePosition);
+
+        switch (direction)
+        {
+            case CellDirection.North:
+                return minimumCell +
+                       new Vector3Int(
+                           centreOffset,
+                           centreOffset,
+                           tileSize - 1);
+
+            case CellDirection.South:
+                return minimumCell +
+                       new Vector3Int(
+                           centreOffset,
+                           centreOffset,
+                           0);
+
+            case CellDirection.East:
+                return minimumCell +
+                       new Vector3Int(
+                           tileSize - 1,
+                           centreOffset,
+                           centreOffset);
+
+            case CellDirection.West:
+                return minimumCell +
+                       new Vector3Int(
+                           0,
+                           centreOffset,
+                           centreOffset);
+
+            case CellDirection.Top:
+                return minimumCell +
+                       new Vector3Int(
+                           centreOffset,
+                           tileSize - 1,
+                           centreOffset);
+
+            case CellDirection.Bottom:
+                return minimumCell +
+                       new Vector3Int(
+                           centreOffset,
+                           0,
+                           centreOffset);
+
+            default:
+                return minimumCell;
+        }
+    }
+
+    public void ScanBoundaryRegions(
+    Vector3Int tilePosition,
+    CellDirection direction)
+    {
+        if (activeLeakMarker != null)
+        {
+            activeLeakMarker.SetActive(false);
+        }
+
+        Vector3Int firstSideCell =
+            GetBuildTileFaceCentreCell(
+                tilePosition,
+                direction);
+
+        Vector3Int secondSideCell =
+            GetNeighbourPosition(
+                firstSideCell,
+                direction);
+
+        RoomScanResult firstResult =
+            ScanRoom(
+                firstSideCell,
+                false);
+
+        bool bothSidesConnected =
+            firstResult.visitedCells.Contains(
+                secondSideCell);
+
+        if (bothSidesConnected)
+        {
+            LogRegionResult(
+                "Both door sides share one region",
+                firstSideCell,
+                firstResult);
+
+            ShowLeakFromResult(firstResult);
+            return;
+        }
+
+        RoomScanResult secondResult =
+            ScanRoom(
+                secondSideCell,
+                false);
+
+        LogRegionResult(
+            "Door side A",
+            firstSideCell,
+            firstResult);
+
+        LogRegionResult(
+            "Door side B",
+            secondSideCell,
+            secondResult);
+
+        if (!firstResult.isSealed)
+        {
+            ShowLeakFromResult(firstResult);
+        }
+        else if (!secondResult.isSealed)
+        {
+            ShowLeakFromResult(secondResult);
+        }
+    }
+
+    private void LogRegionResult(
+    string regionName,
+    Vector3Int startingCell,
+    RoomScanResult result)
+    {
+        Debug.Log(
+            $"{regionName} | " +
+            $"Start: {startingCell} | " +
+            $"Sealed: {result.isSealed} | " +
+            $"Cells: {result.cellCount} | " +
+            $"Volume: {result.volume}");
+    }
+
+    private void ShowLeakFromResult(
+        RoomScanResult result)
+    {
+        if (!result.hasLeak)
+        {
+            return;
+        }
+
+        ShowLeakMarker(
+            result.leakingCellPosition,
+            result.missingNeighbourPosition);
     }
 }
