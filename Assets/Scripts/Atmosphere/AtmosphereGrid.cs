@@ -19,6 +19,8 @@ public class AtmosphereGrid : MonoBehaviour
         CellDirection.West
     };
 
+    private GameObject activeLeakMarker;
+
     public Vector3Int WorldToCell(Vector3 worldPosition)
     {
         int cellX = Mathf.FloorToInt(worldPosition.x / cellSize);
@@ -49,8 +51,6 @@ public class AtmosphereGrid : MonoBehaviour
 
         Vector3 currentCellCenter =
             CellToWorldCenter(currentCell);
-
-        debugCellMarker.position = currentCellCenter;
     }
 
     public AtmosphereCell GetOrCreateCell(Vector3Int cellPosition)
@@ -178,6 +178,15 @@ public class AtmosphereGrid : MonoBehaviour
                         neighbourPosition,
                         out AtmosphereCell neighbourCell))
                 {
+                    ShowLeakMarker(
+                        currentPosition,
+                        neighbourPosition);
+
+                    Debug.Log(
+                        $"Atmosphere leak: cell {currentPosition} " +
+                        $"is open toward {direction}. " +
+                        $"Missing neighbour: {neighbourPosition}");
+
                     result.isSealed = false;
                     result.cellCount = visitedCells.Count;
                     result.volume =
@@ -205,5 +214,38 @@ public class AtmosphereGrid : MonoBehaviour
             cellSize;
 
         return result;
+    }
+
+    private void ShowLeakMarker(
+    Vector3Int leakingCellPosition,
+    Vector3Int missingNeighbourPosition)
+    {
+        if (activeLeakMarker == null)
+        {
+            activeLeakMarker =
+                GameObject.CreatePrimitive(PrimitiveType.Cube);
+
+            activeLeakMarker.name = "Atmosphere Leak Marker";
+
+            activeLeakMarker.transform.localScale =
+                Vector3.one * (cellSize * 0.3f);
+
+            Collider markerCollider =
+                activeLeakMarker.GetComponent<Collider>();
+
+            Destroy(markerCollider);
+
+            Renderer markerRenderer =
+                activeLeakMarker.GetComponent<Renderer>();
+
+            markerRenderer.material.color = Color.red;
+        }
+
+        Vector3 leakDirection =
+            missingNeighbourPosition - leakingCellPosition;
+
+        activeLeakMarker.transform.position =
+            CellToWorldCenter(leakingCellPosition) +
+            leakDirection * (cellSize * 0.35f);
     }
 }
