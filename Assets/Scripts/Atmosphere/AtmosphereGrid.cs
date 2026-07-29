@@ -7,9 +7,21 @@ public class AtmosphereGrid : MonoBehaviour
     [SerializeField] private Transform trackedTransform;
     [SerializeField] private Transform debugCellMarker;
 
+    [Header("Temporary Atmosphere Testing")]
+    [SerializeField]
+    private float debugFillPressureKPa = 100f;
+
+    [SerializeField]
+    [Range(0f, 1f)]
+    private float debugFillOxygenFraction = 0.21f;
+
     private WorldGrid worldGrid;
     private Dictionary<Vector3Int, AtmosphereCell> cells;
     private GameObject activeLeakMarker;
+    private Dictionary<Vector3Int, AtmosphereRegion>
+    regionByCell;
+
+    private int nextRegionId = 1;
 
     public float CellSize => worldGrid.CellSize;
 
@@ -37,6 +49,9 @@ public class AtmosphereGrid : MonoBehaviour
     {
         worldGrid = GetComponent<WorldGrid>();
         cells = new Dictionary<Vector3Int, AtmosphereCell>();
+
+        regionByCell =
+            new Dictionary<Vector3Int, AtmosphereRegion>();
     }
 
     private void Update()
@@ -452,9 +467,7 @@ public class AtmosphereGrid : MonoBehaviour
         }
     }
 
-    public void ScanBoundaryRegions(
-    Vector3Int tilePosition,
-    CellDirection direction)
+    public void ScanBoundaryRegions(Vector3Int tilePosition, CellDirection direction)
     {
         if (activeLeakMarker != null)
         {
@@ -476,57 +489,214 @@ public class AtmosphereGrid : MonoBehaviour
                 firstSideCell,
                 false);
 
+        List<RoomScanResult> scanResults =
+            new List<RoomScanResult>
+            {
+            firstResult
+            };
+
+        List<Vector3Int> startingCells =
+            new List<Vector3Int>
+            {
+            firstSideCell
+            };
+
         bool bothSidesConnected =
             firstResult.visitedCells.Contains(
                 secondSideCell);
 
-        if (bothSidesConnected)
+        if (!bothSidesConnected)
         {
+            RoomScanResult secondResult =
+                ScanRoom(
+                    secondSideCell,
+                    false);
+
+            scanResults.Add(secondResult);
+            startingCells.Add(secondSideCell);
+        }
+
+        HashSet<AtmosphereRegion> oldRegions =
+            CollectOverlappingRegions(
+                scanResults);
+
+        RemoveRegionMappings(oldRegions);
+
+        for (int index = 0;
+             index < scanResults.Count;
+             index++)
+        {
+            RoomScanResult scanResult =
+                scanResults[index];
+
+            AtmosphereRegion newRegion =
+                CreateRegionFromScan(
+                    scanResult,
+                    oldRegions);
+
+            RegisterRegion(newRegion);
+
+            string regionName;
+
+            if (bothSidesConnected)
+            {
+                regionName =
+                    "Both sides share one region";
+            }
+            else
+            {
+                regionName =
+                    index == 0
+                        ? "Door side A"
+                        : "Door side B";
+            }
+
             LogRegionResult(
-                "Both door sides share one region",
-                firstSideCell,
-                firstResult);
-
-            ShowLeakFromResult(firstResult);
-            return;
+                regionName,
+                startingCells[index],
+                newRegion);
         }
 
-        RoomScanResult secondResult =
-            ScanRoom(
-                secondSideCell,
-                false);
-
-        LogRegionResult(
-            "Door side A",
-            firstSideCell,
-            firstResult);
-
-        LogRegionResult(
-            "Door side B",
-            secondSideCell,
-            secondResult);
-
-        if (!firstResult.isSealed)
+        foreach (RoomScanResult scanResult
+                 in scanResults)
         {
-            ShowLeakFromResult(firstResult);
-        }
-        else if (!secondResult.isSealed)
-        {
-            ShowLeakFromResult(secondResult);
+            if (!scanResult.isSealed)
+            {
+                ShowLeakFromResult(scanResult);
+                break;
+            }
         }
     }
 
-    private void LogRegionResult(
-    string regionName,
-    Vector3Int startingCell,
-    RoomScanResult result)
+    private void RegisterRegion(
+    AtmosphereRegion region)
+    {
+        foreach (Vector3Int cellPosition
+                 in region.Cells)
+        {
+            regionByCell[cellPosition] =
+                region;
+        }
+    }
+
+    private AtmosphereRegion CreateRegionFromScan(
+    RoomScanResult scanResult,
+    HashSet<AtmosphereRegion> oldRegions)
+    {
+        float transferredGasUnits = 0f;
+        float transferredOxygenUnits = 0f;
+
+        foreach (AtmosphereRegion oldRegion
+                 in oldRegions)
+        {
+            int overlappingCellCount = 0;
+
+            foreach (Vector3Int cellPosition
+                     in scanResult.visitedCells)
+            {
+                if (oldRegion.Cells.Contains(
+                        cellPosition))
+                {
+                    overlappingCellCount++;
+                }
+            }
+
+            if (overlappingCellCount == 0 ||
+                oldRegion.Cells.Count == 0)
+            {
+                continue;
+            }
+
+            float overlapFraction =
+                overlappingCellCount /
+                (float)oldRegion.Cells.Count;
+
+            transferredGasUnits +=
+                oldRegion.GasUnits *
+                overlapFraction;
+
+            transferredOxygenUnits +=
+                oldRegion.OxygenUnits *
+                overlapFraction;
+        }
+
+        float newPressure = 0f;
+        float newOxygenFraction = 0f;
+
+        if (scanResult.isSealed &&
+            scanResult.volume > 0f &&
+            transferredGasUnits > 0f)
+        {
+            newPressure =
+                transferredGasUnits /
+                scanResult.volume;
+
+            newOxygenFraction =
+                transferredOxygenUnits /
+                transferredGasUnits;
+        }
+
+        // Exposed regions currently vent instantly.
+        if (!scanResult.isSealed)
+        {
+            newPressure = 0f;
+            newOxygenFraction = 0f;
+        }
+
+        AtmosphereRegion newRegion =
+            new AtmosphereRegion(
+                nextRegionId,
+                scanResult.visitedCells,
+                scanResult.isSealed,
+                scanResult.volume,
+                newPressure,
+                newOxygenFraction);
+
+        nextRegionId++;
+
+        return newRegion;
+    }
+
+    private HashSet<AtmosphereRegion>
+    CollectOverlappingRegions(
+        List<RoomScanResult> scanResults)
+    {
+        HashSet<AtmosphereRegion> overlappingRegions =
+            new HashSet<AtmosphereRegion>();
+
+        foreach (RoomScanResult scanResult
+                 in scanResults)
+        {
+            foreach (Vector3Int cellPosition
+                     in scanResult.visitedCells)
+            {
+                bool foundRegion =
+                    regionByCell.TryGetValue(
+                        cellPosition,
+                        out AtmosphereRegion existingRegion);
+
+                if (foundRegion)
+                {
+                    overlappingRegions.Add(
+                        existingRegion);
+                }
+            }
+        }
+
+        return overlappingRegions;
+    }
+
+    private void LogRegionResult(string regionName, Vector3Int startingCell, AtmosphereRegion region)
     {
         Debug.Log(
             $"{regionName} | " +
+            $"Region ID: {region.Id} | " +
             $"Start: {startingCell} | " +
-            $"Sealed: {result.isSealed} | " +
-            $"Cells: {result.cellCount} | " +
-            $"Volume: {result.volume}");
+            $"Sealed: {region.IsSealed} | " +
+            $"Cells: {region.Cells.Count} | " +
+            $"Volume: {region.Volume:0.0} m³ | " +
+            $"Pressure: {region.PressureKPa:0.0} kPa | " +
+            $"Oxygen: {region.OxygenFraction * 100f:0.0}%");
     }
 
     private void ShowLeakFromResult(
@@ -540,5 +710,78 @@ public class AtmosphereGrid : MonoBehaviour
         ShowLeakMarker(
             result.leakingCellPosition,
             result.missingNeighbourPosition);
+    }
+
+    [ContextMenu("Debug Fill Tracked Region")]
+    private void DebugFillTrackedRegion()
+    {
+        if (trackedTransform == null)
+        {
+            Debug.LogWarning(
+                "AtmosphereGrid has no tracked transform.");
+
+            return;
+        }
+
+        Vector3Int trackedCell =
+            WorldToCell(
+                trackedTransform.position);
+
+        bool foundRegion =
+            regionByCell.TryGetValue(
+                trackedCell,
+                out AtmosphereRegion region);
+
+        if (!foundRegion)
+        {
+            Debug.LogWarning(
+                $"No atmosphere region exists at " +
+                $"{trackedCell}.");
+
+            return;
+        }
+
+        if (!region.IsSealed)
+        {
+            Debug.LogWarning(
+                $"Region {region.Id} is exposed and " +
+                $"cannot retain pressure.");
+
+            return;
+        }
+
+        region.SetAtmosphere(
+            debugFillPressureKPa,
+            debugFillOxygenFraction);
+
+        Debug.Log(
+            $"Filled region {region.Id}: " +
+            $"{region.PressureKPa:0.0} kPa, " +
+            $"{region.OxygenFraction * 100f:0.0}% oxygen.");
+    }
+
+    private void RemoveRegionMappings(
+    HashSet<AtmosphereRegion> oldRegions)
+    {
+        foreach (AtmosphereRegion oldRegion
+                 in oldRegions)
+        {
+            foreach (Vector3Int cellPosition
+                     in oldRegion.Cells)
+            {
+                bool isMappedToThisOldRegion =
+                    regionByCell.TryGetValue(
+                        cellPosition,
+                        out AtmosphereRegion mappedRegion) &&
+                    ReferenceEquals(
+                        mappedRegion,
+                        oldRegion);
+
+                if (isMappedToThisOldRegion)
+                {
+                    regionByCell.Remove(cellPosition);
+                }
+            }
+        }
     }
 }
