@@ -434,121 +434,186 @@ public class AtmosphereGrid : MonoBehaviour
         }
     }
 
-    public Vector3Int GetBuildTileFaceCentreCell(
+    private List<Vector3Int> GetBuildTileFaceCells(
     Vector3Int tilePosition,
     CellDirection direction)
     {
         int tileSize =
             worldGrid.BuildTileSizeInCells;
 
-        int centreOffset =
-            tileSize / 2;
-
         Vector3Int minimumCell =
             worldGrid.BuildTileToMinimumAtmosphereCell(
                 tilePosition);
 
-        switch (direction)
+        List<Vector3Int> faceCells =
+            new List<Vector3Int>(
+                tileSize * tileSize);
+
+        for (int firstAxis = 0;
+             firstAxis < tileSize;
+             firstAxis++)
         {
-            case CellDirection.North:
-                return minimumCell +
-                       new Vector3Int(
-                           centreOffset,
-                           centreOffset,
-                           tileSize - 1);
+            for (int secondAxis = 0;
+                 secondAxis < tileSize;
+                 secondAxis++)
+            {
+                Vector3Int cellPosition;
 
-            case CellDirection.South:
-                return minimumCell +
-                       new Vector3Int(
-                           centreOffset,
-                           centreOffset,
-                           0);
+                switch (direction)
+                {
+                    case CellDirection.North:
+                        cellPosition =
+                            minimumCell +
+                            new Vector3Int(
+                                firstAxis,
+                                secondAxis,
+                                tileSize - 1);
+                        break;
 
-            case CellDirection.East:
-                return minimumCell +
-                       new Vector3Int(
-                           tileSize - 1,
-                           centreOffset,
-                           centreOffset);
+                    case CellDirection.South:
+                        cellPosition =
+                            minimumCell +
+                            new Vector3Int(
+                                firstAxis,
+                                secondAxis,
+                                0);
+                        break;
 
-            case CellDirection.West:
-                return minimumCell +
-                       new Vector3Int(
-                           0,
-                           centreOffset,
-                           centreOffset);
+                    case CellDirection.East:
+                        cellPosition =
+                            minimumCell +
+                            new Vector3Int(
+                                tileSize - 1,
+                                secondAxis,
+                                firstAxis);
+                        break;
 
-            case CellDirection.Top:
-                return minimumCell +
-                       new Vector3Int(
-                           centreOffset,
-                           tileSize - 1,
-                           centreOffset);
+                    case CellDirection.West:
+                        cellPosition =
+                            minimumCell +
+                            new Vector3Int(
+                                0,
+                                secondAxis,
+                                firstAxis);
+                        break;
 
-            case CellDirection.Bottom:
-                return minimumCell +
-                       new Vector3Int(
-                           centreOffset,
-                           0,
-                           centreOffset);
+                    case CellDirection.Top:
+                        cellPosition =
+                            minimumCell +
+                            new Vector3Int(
+                                firstAxis,
+                                tileSize - 1,
+                                secondAxis);
+                        break;
 
-            default:
-                return minimumCell;
+                    case CellDirection.Bottom:
+                        cellPosition =
+                            minimumCell +
+                            new Vector3Int(
+                                firstAxis,
+                                0,
+                                secondAxis);
+                        break;
+
+                    default:
+                        continue;
+                }
+
+                faceCells.Add(cellPosition);
+            }
         }
+
+        return faceCells;
     }
 
-    public void ScanBoundaryRegions(Vector3Int tilePosition, CellDirection direction)
+    public void ScanBoundaryRegions(
+    Vector3Int tilePosition,
+    CellDirection direction)
     {
         if (activeLeakMarker != null)
         {
             activeLeakMarker.SetActive(false);
         }
 
-        Vector3Int firstSideCell =
-            GetBuildTileFaceCentreCell(
+        List<Vector3Int> firstSideCells =
+            GetBuildTileFaceCells(
                 tilePosition,
                 direction);
 
-        Vector3Int secondSideCell =
-            GetNeighbourPosition(
-                firstSideCell,
-                direction);
+        List<Vector3Int> scanSeeds =
+            new List<Vector3Int>(
+                firstSideCells.Count * 2);
 
-        RoomScanResult firstResult =
-            ScanRoom(
-                firstSideCell,
-                false);
+        foreach (Vector3Int firstSideCell
+                 in firstSideCells)
+        {
+            scanSeeds.Add(firstSideCell);
+
+            Vector3Int secondSideCell =
+                GetNeighbourPosition(
+                    firstSideCell,
+                    direction);
+
+            scanSeeds.Add(secondSideCell);
+        }
 
         List<RoomScanResult> scanResults =
-            new List<RoomScanResult>
-            {
-            firstResult
-            };
+            new List<RoomScanResult>();
 
         List<Vector3Int> startingCells =
-            new List<Vector3Int>
-            {
-            firstSideCell
-            };
+            new List<Vector3Int>();
 
-        bool bothSidesConnected =
-            firstResult.visitedCells.Contains(
-                secondSideCell);
+        HashSet<Vector3Int> alreadyScannedCells =
+            new HashSet<Vector3Int>();
 
-        if (!bothSidesConnected)
+        foreach (Vector3Int scanSeed
+                 in scanSeeds)
         {
-            RoomScanResult secondResult =
+            if (alreadyScannedCells.Contains(scanSeed))
+            {
+                continue;
+            }
+
+            if (!TryGetCell(
+                    scanSeed,
+                    out AtmosphereCell existingCell))
+            {
+                continue;
+            }
+
+            RoomScanResult scanResult =
                 ScanRoom(
-                    secondSideCell,
+                    scanSeed,
                     false);
 
-            scanResults.Add(secondResult);
-            startingCells.Add(secondSideCell);
+            if (scanResult.visitedCells.Count == 0)
+            {
+                continue;
+            }
+
+            scanResults.Add(scanResult);
+            startingCells.Add(scanSeed);
+
+            alreadyScannedCells.UnionWith(
+                scanResult.visitedCells);
+        }
+
+        if (scanResults.Count == 0)
+        {
+            Debug.LogWarning(
+                $"Boundary scan at tile {tilePosition} " +
+                $"found no atmosphere regions.");
+
+            return;
         }
 
         HashSet<AtmosphereRegion> oldRegions =
             CollectOverlappingRegions(
                 scanResults);
+
+        HashSet<Vector3Int> cellsExpectedToBeRemapped =
+            CollectCellsFromRegions(
+                oldRegions);
 
         RemoveRegionMappings(oldRegions);
 
@@ -566,26 +631,15 @@ public class AtmosphereGrid : MonoBehaviour
 
             RegisterRegion(newRegion);
 
-            string regionName;
-
-            if (bothSidesConnected)
-            {
-                regionName =
-                    "Both sides share one region";
-            }
-            else
-            {
-                regionName =
-                    index == 0
-                        ? "Door side A"
-                        : "Door side B";
-            }
-
             LogRegionResult(
-                regionName,
+                $"Affected region " +
+                $"{index + 1}/{scanResults.Count}",
                 startingCells[index],
                 newRegion);
         }
+
+        ValidateRegionMappings(
+            cellsExpectedToBeRemapped);
 
         foreach (RoomScanResult scanResult
                  in scanResults)
@@ -728,6 +782,54 @@ public class AtmosphereGrid : MonoBehaviour
         }
 
         return overlappingRegions;
+    }
+
+    private HashSet<Vector3Int> CollectCellsFromRegions(
+    HashSet<AtmosphereRegion> regions)
+    {
+        HashSet<Vector3Int> collectedCells =
+            new HashSet<Vector3Int>();
+
+        foreach (AtmosphereRegion region
+                 in regions)
+        {
+            collectedCells.UnionWith(
+                region.Cells);
+        }
+
+        return collectedCells;
+    }
+
+    private void ValidateRegionMappings(
+    HashSet<Vector3Int> cellsExpectedToBeRemapped)
+    {
+        int missingCellCount = 0;
+        Vector3Int firstMissingCell = default;
+
+        foreach (Vector3Int cellPosition
+                 in cellsExpectedToBeRemapped)
+        {
+            if (regionByCell.ContainsKey(cellPosition))
+            {
+                continue;
+            }
+
+            if (missingCellCount == 0)
+            {
+                firstMissingCell =
+                    cellPosition;
+            }
+
+            missingCellCount++;
+        }
+
+        if (missingCellCount > 0)
+        {
+            Debug.LogError(
+                $"Atmosphere region rebuild left " +
+                $"{missingCellCount} cells unmapped. " +
+                $"First missing cell: {firstMissingCell}");
+        }
     }
 
     private void LogRegionResult(string regionName, Vector3Int startingCell, AtmosphereRegion region)
