@@ -11,11 +11,11 @@ public class BuildController : MonoBehaviour
     [SerializeField] private Material validGhostMaterial;
     [SerializeField] private Material invalidGhostMaterial;
 
-    [Header("Targeting")]
-    [SerializeField] private float buildRange = 8f;
-    [SerializeField] private LayerMask buildSocketLayer;
-
+    [SerializeField] private WorldGrid worldGrid;
+    [SerializeField] private BuildGrid buildGrid;
     [SerializeField] private AtmosphereGrid atmosphereGrid;
+
+    private Vector3Int targetedTilePosition;
 
     private bool buildModeEnabled;
     private int selectedPrefabIndex;
@@ -77,7 +77,6 @@ public class BuildController : MonoBehaviour
         else
         {
             DestroyGhost();
-            targetedSocket = null;
         }
     }
 
@@ -155,26 +154,27 @@ public class BuildController : MonoBehaviour
             return;
         }
 
-        BuildSocket socket =
-            GetSocketContainingCamera();
-
-        if (socket == null)
-        {
-            ClearTarget();
-            return;
-        }
+        Vector3Int tilePosition =
+            worldGrid.WorldToBuildTile(
+                playerCamera.transform.position);
 
         CellDirection direction =
-            GetHorizontalLookDirection();
+            GetPlacementDirection();
 
-        targetedSocket = socket;
-        targetedDirection = direction;
+        targetedTilePosition =
+            tilePosition;
+
+        targetedDirection =
+            direction;
 
         Vector3 ghostPosition =
-            socket.GetFaceCentre(direction);
+            worldGrid.GetBuildFaceCentre(
+                tilePosition,
+                direction);
 
         Quaternion ghostRotation =
-            socket.GetWallRotation(direction);
+            worldGrid.GetBuildPieceRotation(
+                direction);
 
         ghostInstance.transform.SetPositionAndRotation(
             ghostPosition,
@@ -183,7 +183,9 @@ public class BuildController : MonoBehaviour
         ghostInstance.SetActive(true);
 
         currentPlacementValid =
-            !socket.IsFaceOccupied(direction);
+            !buildGrid.IsFaceOccupied(
+                tilePosition,
+                direction);
 
         SetGhostMaterial(currentPlacementValid);
     }
@@ -230,23 +232,16 @@ public class BuildController : MonoBehaviour
         }
     }
 
-    private void ClearTarget()
-    {
-        targetedSocket = null;
-        currentPlacementValid = false;
-        ghostInstance.SetActive(false);
-    }
-
     private void TryPlacePiece()
     {
-        if (targetedSocket == null ||
-            !currentPlacementValid)
+        if (!currentPlacementValid)
         {
             return;
         }
 
         bool successfullyOccupied =
-            targetedSocket.TryOccupyFace(
+            buildGrid.TryOccupyFace(
+                targetedTilePosition,
                 targetedDirection);
 
         if (!successfullyOccupied)
@@ -257,83 +252,65 @@ public class BuildController : MonoBehaviour
         GameObject selectedPrefab =
             buildPrefabs[selectedPrefabIndex];
 
-        Instantiate(
+        GameObject placedObject = Instantiate(
             selectedPrefab,
-            targetedSocket.GetFaceCentre(
+            worldGrid.GetBuildFaceCentre(
+                targetedTilePosition,
                 targetedDirection),
-            targetedSocket.GetWallRotation(
+            worldGrid.GetBuildPieceRotation(
                 targetedDirection));
 
-        targetedSocket.SetAtmosphereFaceSealed(atmosphereGrid, targetedDirection, true);
+        BuildPiece placedPiece =
+            placedObject.GetComponent<BuildPiece>();
 
-        RescanAtmosphereFromCamera();
+        if (placedPiece == null)
+        {
+            Debug.LogWarning(
+                $"{placedObject.name} has no BuildPiece component.");
+
+            buildGrid.ReleaseFace(
+                targetedTilePosition,
+                targetedDirection);
+
+            Destroy(placedObject);
+            return;
+        }
+
+        placedPiece.Initialize(
+            atmosphereGrid,
+            targetedTilePosition,
+            targetedDirection);
 
         currentPlacementValid = false;
         SetGhostMaterial(false);
     }
-
-    private BuildSocket GetSocketContainingCamera()
+    private CellDirection GetPlacementDirection()
     {
-        Collider[] overlappingColliders =
-            Physics.OverlapSphere(
-                playerCamera.transform.position,
-                0.05f,
-                buildSocketLayer,
-                QueryTriggerInteraction.Collide);
+        GameObject selectedPrefab =
+            buildPrefabs[selectedPrefabIndex];
 
-        BuildSocket closestSocket = null;
-        float closestDistanceSquared = float.MaxValue;
+        BuildPieceDefinition definition =
+            selectedPrefab.GetComponent<BuildPieceDefinition>();
 
-        foreach (Collider overlappingCollider
-                 in overlappingColliders)
-        {
-            BuildSocket socket =
-                overlappingCollider
-                    .GetComponentInParent<BuildSocket>();
-
-            if (socket == null)
-            {
-                continue;
-            }
-
-            float distanceSquared =
-                (socket.transform.position -
-                 playerCamera.transform.position)
-                .sqrMagnitude;
-
-            if (distanceSquared <
-                closestDistanceSquared)
-            {
-                closestDistanceSquared =
-                    distanceSquared;
-
-                closestSocket = socket;
-            }
-        }
-
-        return closestSocket;
-    }
-
-    private void RescanAtmosphereFromCamera()
-    {
-        if (atmosphereGrid == null)
+        if (definition == null)
         {
             Debug.LogWarning(
-                "BuildController has no AtmosphereGrid assigned.");
+                $"{selectedPrefab.name} has no BuildPieceDefinition.");
 
-            return;
+            return GetHorizontalLookDirection();
         }
 
-        Vector3Int startingCell =
-            atmosphereGrid.WorldToCell(
-                playerCamera.transform.position);
+        switch (definition.SurfaceType)
+        {
+            case BuildSurfaceType.Floor:
+                return CellDirection.Bottom;
 
-        RoomScanResult result =
-            atmosphereGrid.ScanRoom(startingCell);
+            case BuildSurfaceType.Ceiling:
+                return CellDirection.Top;
 
-        Debug.Log(
-            $"Room sealed: {result.isSealed}, " +
-            $"Cells: {result.cellCount}, " +
-            $"Volume: {result.volume}");
+            case BuildSurfaceType.Wall:
+            default:
+                return GetHorizontalLookDirection();
+        }
     }
 }

@@ -1,14 +1,17 @@
 using UnityEngine;
 using System.Collections.Generic;
 
+[RequireComponent(typeof(WorldGrid))]
 public class AtmosphereGrid : MonoBehaviour
 {
-    public float CellSize => cellSize;
-
-    [SerializeField] private float cellSize = 1f;
     [SerializeField] private Transform trackedTransform;
+    [SerializeField] private Transform debugCellMarker;
 
+    private WorldGrid worldGrid;
     private Dictionary<Vector3Int, AtmosphereCell> cells;
+    private GameObject activeLeakMarker;
+
+    public float CellSize => worldGrid.CellSize;
 
     private static readonly CellDirection[] allDirections =
     {
@@ -20,28 +23,19 @@ public class AtmosphereGrid : MonoBehaviour
         CellDirection.West
     };
 
-    private GameObject activeLeakMarker;
-
     public Vector3Int WorldToCell(Vector3 worldPosition)
     {
-        int cellX = Mathf.FloorToInt(worldPosition.x / cellSize);
-        int cellY = Mathf.FloorToInt(worldPosition.y / cellSize);
-        int cellZ = Mathf.FloorToInt(worldPosition.z / cellSize);
-
-        return new Vector3Int(cellX, cellY, cellZ);
+        return worldGrid.WorldToAtmosphereCell(worldPosition);
     }
 
     public Vector3 CellToWorldCenter(Vector3Int cellPosition)
     {
-        float worldX = (cellPosition.x + 0.5f) * cellSize;
-        float worldY = (cellPosition.y + 0.5f) * cellSize;
-        float worldZ = (cellPosition.z + 0.5f) * cellSize;
-
-        return new Vector3(worldX, worldY, worldZ);
+        return worldGrid.AtmosphereCellToWorldCenter(cellPosition);
     }
 
     private void Awake()
     {
+        worldGrid = GetComponent<WorldGrid>();
         cells = new Dictionary<Vector3Int, AtmosphereCell>();
     }
 
@@ -67,29 +61,7 @@ public class AtmosphereGrid : MonoBehaviour
 
     public Vector3Int GetNeighbourPosition(Vector3Int currentPosition, CellDirection direction)
     {
-        switch (direction)
-        {
-            case CellDirection.Top:
-                return currentPosition + Vector3Int.up;
-
-            case CellDirection.Bottom:
-                return currentPosition + Vector3Int.down;
-
-            case CellDirection.North:
-                return currentPosition + Vector3Int.forward;
-
-            case CellDirection.South:
-                return currentPosition + Vector3Int.back;
-
-            case CellDirection.East:
-                return currentPosition + Vector3Int.right;
-
-            case CellDirection.West:
-                return currentPosition + Vector3Int.left;
-
-            default:
-                return currentPosition;
-        }
+        return worldGrid.GetNeighbourPosition(currentPosition, direction);
     }
 
     public CellDirection GetOppositeDirection(CellDirection direction)
@@ -197,9 +169,9 @@ public class AtmosphereGrid : MonoBehaviour
                     result.cellCount = visitedCells.Count;
                     result.volume =
                         visitedCells.Count *
-                        cellSize *
-                        cellSize *
-                        cellSize;
+                        CellSize *
+                        CellSize *
+                        CellSize;
 
                     return result;
                 }
@@ -215,9 +187,9 @@ public class AtmosphereGrid : MonoBehaviour
         result.cellCount = visitedCells.Count;
         result.volume =
             visitedCells.Count *
-            cellSize *
-            cellSize *
-            cellSize;
+            CellSize *
+            CellSize *
+            CellSize;
 
         return result;
     }
@@ -232,7 +204,7 @@ public class AtmosphereGrid : MonoBehaviour
             activeLeakMarker.name = "Atmosphere Leak Marker";
 
             activeLeakMarker.transform.localScale =
-                Vector3.one * (cellSize * 0.3f);
+                Vector3.one * (CellSize * 0.3f);
 
             Collider markerCollider =
                 activeLeakMarker.GetComponent<Collider>();
@@ -250,8 +222,142 @@ public class AtmosphereGrid : MonoBehaviour
 
         activeLeakMarker.transform.position =
             CellToWorldCenter(leakingCellPosition) +
-            leakDirection * (cellSize * 0.35f);
+            leakDirection * (CellSize * 0.35f);
 
         activeLeakMarker.SetActive(true);
+    }
+
+    public void EnsureBuildTileCells(Vector3Int tilePosition)
+    {
+        int tileSize =
+            worldGrid.BuildTileSizeInCells;
+
+        Vector3Int minimumCell =
+            worldGrid.BuildTileToMinimumAtmosphereCell(
+                tilePosition);
+
+        for (int x = 0; x < tileSize; x++)
+        {
+            for (int y = 0; y < tileSize; y++)
+            {
+                for (int z = 0; z < tileSize; z++)
+                {
+                    Vector3Int cellPosition =
+                        minimumCell +
+                        new Vector3Int(x, y, z);
+
+                    GetOrCreateCell(cellPosition);
+                }
+            }
+        }
+    }
+
+    public Vector3Int GetBuildTileCentreCell(
+        Vector3Int tilePosition)
+    {
+        int centreOffset =
+            worldGrid.BuildTileSizeInCells / 2;
+
+        Vector3Int minimumCell =
+            worldGrid.BuildTileToMinimumAtmosphereCell(
+                tilePosition);
+
+        return minimumCell +
+               new Vector3Int(
+                   centreOffset,
+                   centreOffset,
+                   centreOffset);
+    }
+
+    public void SetBuildTileFaceSealed(
+        Vector3Int tilePosition,
+        CellDirection direction,
+        bool isSealed)
+    {
+        EnsureBuildTileCells(tilePosition);
+
+        int tileSize =
+            worldGrid.BuildTileSizeInCells;
+
+        Vector3Int minimumCell =
+            worldGrid.BuildTileToMinimumAtmosphereCell(
+                tilePosition);
+
+        for (int firstAxis = 0;
+             firstAxis < tileSize;
+             firstAxis++)
+        {
+            for (int secondAxis = 0;
+                 secondAxis < tileSize;
+                 secondAxis++)
+            {
+                Vector3Int cellPosition;
+
+                switch (direction)
+                {
+                    case CellDirection.North:
+                        cellPosition =
+                            minimumCell +
+                            new Vector3Int(
+                                firstAxis,
+                                secondAxis,
+                                tileSize - 1);
+                        break;
+
+                    case CellDirection.South:
+                        cellPosition =
+                            minimumCell +
+                            new Vector3Int(
+                                firstAxis,
+                                secondAxis,
+                                0);
+                        break;
+
+                    case CellDirection.East:
+                        cellPosition =
+                            minimumCell +
+                            new Vector3Int(
+                                tileSize - 1,
+                                secondAxis,
+                                firstAxis);
+                        break;
+
+                    case CellDirection.West:
+                        cellPosition =
+                            minimumCell +
+                            new Vector3Int(
+                                0,
+                                secondAxis,
+                                firstAxis);
+                        break;
+
+                    case CellDirection.Top:
+                        cellPosition =
+                            minimumCell +
+                            new Vector3Int(
+                                firstAxis,
+                                tileSize - 1,
+                                secondAxis);
+                        break;
+
+                    case CellDirection.Bottom:
+                        cellPosition =
+                            minimumCell +
+                            new Vector3Int(
+                                firstAxis,
+                                0,
+                                secondAxis);
+                        break;
+
+                    default:
+                        continue;
+                }
+
+                SetBoundarySealed(
+                    cellPosition,
+                    direction,
+                    isSealed);
+            }
+        }
     }
 }
