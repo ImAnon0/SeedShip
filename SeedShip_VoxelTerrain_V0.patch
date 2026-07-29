@@ -1,0 +1,691 @@
+diff --git a/Assets/Scripts/VoxelTerrain/MarchingTetrahedraMesher.cs b/Assets/Scripts/VoxelTerrain/MarchingTetrahedraMesher.cs
+new file mode 100644
+index 0000000..550fc81
+--- /dev/null
++++ b/Assets/Scripts/VoxelTerrain/MarchingTetrahedraMesher.cs
+@@ -0,0 +1,289 @@
++using System;
++using System.Collections.Generic;
++using UnityEngine;
++
++/// <summary>
++/// Converts a scalar density field into triangles.
++///
++/// V0 uses marching tetrahedra rather than the full Marching Cubes lookup table.
++/// Every cube is split into six tetrahedra; each tetrahedron has only a few
++/// possible solid/empty arrangements, which keeps this first implementation
++/// small enough to inspect and study.
++/// </summary>
++public static class MarchingTetrahedraMesher
++{
++    private static readonly Vector3Int[] CubeCornerOffsets =
++    {
++        new Vector3Int(0, 0, 0),
++        new Vector3Int(1, 0, 0),
++        new Vector3Int(1, 0, 1),
++        new Vector3Int(0, 0, 1),
++        new Vector3Int(0, 1, 0),
++        new Vector3Int(1, 1, 0),
++        new Vector3Int(1, 1, 1),
++        new Vector3Int(0, 1, 1)
++    };
++
++    // Six tetrahedra sharing the cube's 0 -> 6 diagonal.
++    private static readonly int[,] Tetrahedra =
++    {
++        { 0, 5, 1, 6 },
++        { 0, 1, 2, 6 },
++        { 0, 2, 3, 6 },
++        { 0, 3, 7, 6 },
++        { 0, 7, 4, 6 },
++        { 0, 4, 5, 6 }
++    };
++
++    public static void Build(
++        float[,,] density,
++        float surfaceLevel,
++        Func<int, int, int, Vector3> gridToLocalPosition,
++        List<Vector3> vertices,
++        List<int> triangles)
++    {
++        if (density == null)
++        {
++            throw new ArgumentNullException(nameof(density));
++        }
++
++        if (gridToLocalPosition == null)
++        {
++            throw new ArgumentNullException(nameof(gridToLocalPosition));
++        }
++
++        int width = density.GetLength(0);
++        int height = density.GetLength(1);
++        int depth = density.GetLength(2);
++
++        Vector3[] cubePositions = new Vector3[8];
++        float[] cubeDensities = new float[8];
++        Vector3[] tetraPositions = new Vector3[4];
++        float[] tetraDensities = new float[4];
++        int[] insideCorners = new int[4];
++        int[] outsideCorners = new int[4];
++
++        for (int x = 0; x < width - 1; x++)
++        {
++            for (int y = 0; y < height - 1; y++)
++            {
++                for (int z = 0; z < depth - 1; z++)
++                {
++                    ReadCube(
++                        x,
++                        y,
++                        z,
++                        density,
++                        gridToLocalPosition,
++                        cubePositions,
++                        cubeDensities);
++
++                    for (int tetrahedronIndex = 0; tetrahedronIndex < 6; tetrahedronIndex++)
++                    {
++                        for (int corner = 0; corner < 4; corner++)
++                        {
++                            int cubeCorner = Tetrahedra[tetrahedronIndex, corner];
++                            tetraPositions[corner] = cubePositions[cubeCorner];
++                            tetraDensities[corner] = cubeDensities[cubeCorner];
++                        }
++
++                        PolygoniseTetrahedron(
++                            tetraPositions,
++                            tetraDensities,
++                            surfaceLevel,
++                            insideCorners,
++                            outsideCorners,
++                            vertices,
++                            triangles);
++                    }
++                }
++            }
++        }
++    }
++
++    private static void ReadCube(
++        int cubeX,
++        int cubeY,
++        int cubeZ,
++        float[,,] density,
++        Func<int, int, int, Vector3> gridToLocalPosition,
++        Vector3[] positions,
++        float[] densities)
++    {
++        for (int corner = 0; corner < 8; corner++)
++        {
++            Vector3Int offset = CubeCornerOffsets[corner];
++            int sampleX = cubeX + offset.x;
++            int sampleY = cubeY + offset.y;
++            int sampleZ = cubeZ + offset.z;
++
++            positions[corner] = gridToLocalPosition(sampleX, sampleY, sampleZ);
++            densities[corner] = density[sampleX, sampleY, sampleZ];
++        }
++    }
++
++    private static void PolygoniseTetrahedron(
++        Vector3[] positions,
++        float[] densities,
++        float surfaceLevel,
++        int[] inside,
++        int[] outside,
++        List<Vector3> vertices,
++        List<int> triangles)
++    {
++        int insideCount = 0;
++        int outsideCount = 0;
++
++        for (int corner = 0; corner < 4; corner++)
++        {
++            if (densities[corner] >= surfaceLevel)
++            {
++                inside[insideCount++] = corner;
++            }
++            else
++            {
++                outside[outsideCount++] = corner;
++            }
++        }
++
++        if (insideCount == 0 || insideCount == 4)
++        {
++            return;
++        }
++
++        if (insideCount == 1)
++        {
++            int solid = inside[0];
++            Vector3 first = Interpolate(
++                positions[solid], positions[outside[0]],
++                densities[solid], densities[outside[0]], surfaceLevel);
++            Vector3 second = Interpolate(
++                positions[solid], positions[outside[1]],
++                densities[solid], densities[outside[1]], surfaceLevel);
++            Vector3 third = Interpolate(
++                positions[solid], positions[outside[2]],
++                densities[solid], densities[outside[2]], surfaceLevel);
++
++            Vector3 outsideCentre = Average(
++                positions[outside[0]],
++                positions[outside[1]],
++                positions[outside[2]]);
++            Vector3 outwardDirection = outsideCentre - positions[solid];
++
++            AddTriangle(first, second, third, outwardDirection, vertices, triangles);
++            return;
++        }
++
++        if (insideCount == 3)
++        {
++            int empty = outside[0];
++            Vector3 first = Interpolate(
++                positions[empty], positions[inside[0]],
++                densities[empty], densities[inside[0]], surfaceLevel);
++            Vector3 second = Interpolate(
++                positions[empty], positions[inside[1]],
++                densities[empty], densities[inside[1]], surfaceLevel);
++            Vector3 third = Interpolate(
++                positions[empty], positions[inside[2]],
++                densities[empty], densities[inside[2]], surfaceLevel);
++
++            Vector3 insideCentre = Average(
++                positions[inside[0]],
++                positions[inside[1]],
++                positions[inside[2]]);
++            Vector3 outwardDirection = positions[empty] - insideCentre;
++
++            AddTriangle(first, second, third, outwardDirection, vertices, triangles);
++            return;
++        }
++
++        // Two solid and two empty corners produce a four-point surface.
++        int solidA = inside[0];
++        int solidB = inside[1];
++        int emptyA = outside[0];
++        int emptyB = outside[1];
++
++        Vector3 solidAToEmptyA = Interpolate(
++            positions[solidA], positions[emptyA],
++            densities[solidA], densities[emptyA], surfaceLevel);
++        Vector3 solidAToEmptyB = Interpolate(
++            positions[solidA], positions[emptyB],
++            densities[solidA], densities[emptyB], surfaceLevel);
++        Vector3 solidBToEmptyA = Interpolate(
++            positions[solidB], positions[emptyA],
++            densities[solidB], densities[emptyA], surfaceLevel);
++        Vector3 solidBToEmptyB = Interpolate(
++            positions[solidB], positions[emptyB],
++            densities[solidB], densities[emptyB], surfaceLevel);
++
++        Vector3 solidCentre = (positions[solidA] + positions[solidB]) * 0.5f;
++        Vector3 emptyCentre = (positions[emptyA] + positions[emptyB]) * 0.5f;
++        Vector3 outward = emptyCentre - solidCentre;
++
++        AddTriangle(
++            solidAToEmptyA,
++            solidAToEmptyB,
++            solidBToEmptyB,
++            outward,
++            vertices,
++            triangles);
++        AddTriangle(
++            solidAToEmptyA,
++            solidBToEmptyB,
++            solidBToEmptyA,
++            outward,
++            vertices,
++            triangles);
++    }
++
++    private static Vector3 Interpolate(
++        Vector3 firstPosition,
++        Vector3 secondPosition,
++        float firstDensity,
++        float secondDensity,
++        float surfaceLevel)
++    {
++        float densityDifference = secondDensity - firstDensity;
++        if (Mathf.Abs(densityDifference) < 0.00001f)
++        {
++            return (firstPosition + secondPosition) * 0.5f;
++        }
++
++        float interpolation = (surfaceLevel - firstDensity) / densityDifference;
++        return Vector3.Lerp(firstPosition, secondPosition, Mathf.Clamp01(interpolation));
++    }
++
++    private static void AddTriangle(
++        Vector3 first,
++        Vector3 second,
++        Vector3 third,
++        Vector3 outwardDirection,
++        List<Vector3> vertices,
++        List<int> triangles)
++    {
++        Vector3 normal = Vector3.Cross(second - first, third - first);
++        if (normal.sqrMagnitude < 0.0000001f)
++        {
++            return;
++        }
++
++        if (Vector3.Dot(normal, outwardDirection) < 0f)
++        {
++            (second, third) = (third, second);
++        }
++
++        int startingIndex = vertices.Count;
++        vertices.Add(first);
++        vertices.Add(second);
++        vertices.Add(third);
++
++        triangles.Add(startingIndex);
++        triangles.Add(startingIndex + 1);
++        triangles.Add(startingIndex + 2);
++    }
++
++    private static Vector3 Average(Vector3 first, Vector3 second, Vector3 third)
++    {
++        return (first + second + third) / 3f;
++    }
++}
+diff --git a/Assets/Scripts/VoxelTerrain/VoxelTerrain.cs b/Assets/Scripts/VoxelTerrain/VoxelTerrain.cs
+new file mode 100644
+index 0000000..085d851
+--- /dev/null
++++ b/Assets/Scripts/VoxelTerrain/VoxelTerrain.cs
+@@ -0,0 +1,238 @@
++using System.Collections.Generic;
++using UnityEngine;
++using UnityEngine.Rendering;
++
++/// <summary>
++/// V0 destructible terrain prototype.
++///
++/// The terrain is stored as a 3D field of density samples:
++///     density >= SurfaceLevel = solid ground
++///     density <  SurfaceLevel = empty space
++///
++/// MarchingTetrahedraMesher converts that invisible field into a triangle mesh.
++/// </summary>
++[RequireComponent(typeof(MeshFilter), typeof(MeshRenderer), typeof(MeshCollider))]
++public sealed class VoxelTerrain : MonoBehaviour
++{
++    [Header("Density field")]
++    [SerializeField, Min(3)] private int width = 32;
++    [SerializeField, Min(3)] private int height = 20;
++    [SerializeField, Min(3)] private int depth = 32;
++    [SerializeField, Min(0.1f)] private float voxelSize = 1f;
++    [SerializeField] private float surfaceLevel = 0f;
++
++    [Header("Initial mound")]
++    [SerializeField, Min(1f)] private float moundRadius = 14f;
++    [SerializeField, Min(0f)] private float moundHeight = 13f;
++    [SerializeField] private float baseHeight = -1.5f;
++    [SerializeField, Min(0.001f)] private float noiseScale = 0.12f;
++    [SerializeField, Min(0f)] private float noiseStrength = 1.25f;
++    [SerializeField] private int seed = 12345;
++
++    private float[,,] density;
++    private Mesh terrainMesh;
++    private MeshFilter meshFilter;
++    private MeshCollider meshCollider;
++
++    public float VoxelSize => voxelSize;
++    public float SurfaceLevel => surfaceLevel;
++    public bool IsReady => density != null;
++
++    private void Awake()
++    {
++        meshFilter = GetComponent<MeshFilter>();
++        meshCollider = GetComponent<MeshCollider>();
++
++        terrainMesh = new Mesh
++        {
++            name = "Voxel Terrain V0 Mesh",
++            indexFormat = IndexFormat.UInt32
++        };
++        terrainMesh.MarkDynamic();
++        meshFilter.sharedMesh = terrainMesh;
++    }
++
++    private void Start()
++    {
++        RegenerateTerrain();
++    }
++
++    private void OnDestroy()
++    {
++        if (terrainMesh == null)
++        {
++            return;
++        }
++
++        if (Application.isPlaying)
++        {
++            Destroy(terrainMesh);
++        }
++        else
++        {
++            DestroyImmediate(terrainMesh);
++        }
++    }
++
++    /// <summary>
++    /// Recreates the original density field and rebuilds the mesh.
++    /// Useful while tuning V0 values in the Inspector.
++    /// </summary>
++    [ContextMenu("Regenerate Terrain")]
++    public void RegenerateTerrain()
++    {
++        ValidateSettings();
++        density = new float[width, height, depth];
++        FillInitialDensity();
++        RebuildMesh();
++    }
++
++    /// <summary>
++    /// Removes density from a spherical area in world space.
++    /// A larger strength removes more terrain per mining pulse.
++    /// </summary>
++    public void MineSphere(Vector3 worldCentre, float worldRadius, float strength)
++    {
++        if (density == null || worldRadius <= 0f || strength <= 0f)
++        {
++            return;
++        }
++
++        Vector3 localCentre = transform.InverseTransformPoint(worldCentre);
++        Vector3 gridCentre = LocalPositionToGrid(localCentre);
++        float gridRadius = worldRadius / voxelSize;
++
++        int minimumX = Mathf.Max(0, Mathf.FloorToInt(gridCentre.x - gridRadius));
++        int maximumX = Mathf.Min(width - 1, Mathf.CeilToInt(gridCentre.x + gridRadius));
++        int minimumY = Mathf.Max(0, Mathf.FloorToInt(gridCentre.y - gridRadius));
++        int maximumY = Mathf.Min(height - 1, Mathf.CeilToInt(gridCentre.y + gridRadius));
++        int minimumZ = Mathf.Max(0, Mathf.FloorToInt(gridCentre.z - gridRadius));
++        int maximumZ = Mathf.Min(depth - 1, Mathf.CeilToInt(gridCentre.z + gridRadius));
++
++        bool changedAnySample = false;
++
++        for (int x = minimumX; x <= maximumX; x++)
++        {
++            for (int y = minimumY; y <= maximumY; y++)
++            {
++                for (int z = minimumZ; z <= maximumZ; z++)
++                {
++                    Vector3 samplePosition = GridToLocalPosition(x, y, z);
++                    float distance = Vector3.Distance(samplePosition, localCentre);
++
++                    if (distance > worldRadius)
++                    {
++                        continue;
++                    }
++
++                    float influence = 1f - (distance / worldRadius);
++                    density[x, y, z] -= strength * influence;
++                    changedAnySample = true;
++                }
++            }
++        }
++
++        if (changedAnySample)
++        {
++            RebuildMesh();
++        }
++    }
++
++    private void FillInitialDensity()
++    {
++        float centreX = (width - 1) * 0.5f;
++        float centreZ = (depth - 1) * 0.5f;
++        float seedOffset = seed * 0.0137f;
++
++        for (int x = 0; x < width; x++)
++        {
++            for (int y = 0; y < height; y++)
++            {
++                for (int z = 0; z < depth; z++)
++                {
++                    // Keeping the outside sample layer empty closes the generated mesh.
++                    if (IsBoundarySample(x, y, z))
++                    {
++                        density[x, y, z] = surfaceLevel - 1f;
++                        continue;
++                    }
++
++                    float localX = (x - centreX) * voxelSize;
++                    float localZ = (z - centreZ) * voxelSize;
++                    float horizontalDistance = Mathf.Sqrt(localX * localX + localZ * localZ);
++
++                    float moundAmount = Mathf.Clamp01(1f - horizontalDistance / moundRadius);
++                    // SmoothStep removes the obvious straight cone profile.
++                    moundAmount = moundAmount * moundAmount * (3f - 2f * moundAmount);
++
++                    float noise = Mathf.PerlinNoise(
++                        (x + seedOffset) * noiseScale,
++                        (z + seedOffset) * noiseScale);
++                    noise = (noise - 0.5f) * 2f * noiseStrength;
++
++                    float terrainSurfaceHeight = baseHeight + moundAmount * moundHeight + noise;
++                    float sampleHeight = y * voxelSize;
++
++                    density[x, y, z] = terrainSurfaceHeight - sampleHeight;
++                }
++            }
++        }
++    }
++
++    private void RebuildMesh()
++    {
++        List<Vector3> vertices = new List<Vector3>();
++        List<int> triangles = new List<int>();
++
++        MarchingTetrahedraMesher.Build(
++            density,
++            surfaceLevel,
++            GridToLocalPosition,
++            vertices,
++            triangles);
++
++        terrainMesh.Clear();
++        terrainMesh.SetVertices(vertices);
++        terrainMesh.SetTriangles(triangles, 0, true);
++        terrainMesh.RecalculateNormals();
++        terrainMesh.RecalculateBounds();
++
++        // Assigning null first forces Unity to cook collision from the changed mesh.
++        meshCollider.sharedMesh = null;
++        meshCollider.sharedMesh = terrainMesh;
++    }
++
++    private Vector3 GridToLocalPosition(int x, int y, int z)
++    {
++        float centredX = x - (width - 1) * 0.5f;
++        float centredZ = z - (depth - 1) * 0.5f;
++        return new Vector3(centredX * voxelSize, y * voxelSize, centredZ * voxelSize);
++    }
++
++    private Vector3 LocalPositionToGrid(Vector3 localPosition)
++    {
++        return new Vector3(
++            localPosition.x / voxelSize + (width - 1) * 0.5f,
++            localPosition.y / voxelSize,
++            localPosition.z / voxelSize + (depth - 1) * 0.5f);
++    }
++
++    private bool IsBoundarySample(int x, int y, int z)
++    {
++        return x == 0 || x == width - 1 ||
++               y == 0 || y == height - 1 ||
++               z == 0 || z == depth - 1;
++    }
++
++    private void ValidateSettings()
++    {
++        width = Mathf.Max(3, width);
++        height = Mathf.Max(3, height);
++        depth = Mathf.Max(3, depth);
++        voxelSize = Mathf.Max(0.1f, voxelSize);
++        moundRadius = Mathf.Max(voxelSize, moundRadius);
++        moundHeight = Mathf.Max(0f, moundHeight);
++        noiseScale = Mathf.Max(0.001f, noiseScale);
++        noiseStrength = Mathf.Max(0f, noiseStrength);
++    }
++}
+diff --git a/Assets/Scripts/VoxelTerrain/VoxelTerrainMiner.cs b/Assets/Scripts/VoxelTerrain/VoxelTerrainMiner.cs
+new file mode 100644
+index 0000000..5722150
+--- /dev/null
++++ b/Assets/Scripts/VoxelTerrain/VoxelTerrainMiner.cs
+@@ -0,0 +1,73 @@
++using UnityEngine;
++using UnityEngine.InputSystem;
++
++/// <summary>
++/// Temporary V0 mining tool.
++/// Hold the left mouse button while aiming at a VoxelTerrain collider.
++/// </summary>
++public sealed class VoxelTerrainMiner : MonoBehaviour
++{
++    [Header("Raycast")]
++    [SerializeField] private Camera playerCamera;
++    [SerializeField, Min(0.1f)] private float maximumDistance = 8f;
++    [SerializeField] private LayerMask mineableLayers = ~0;
++
++    [Header("Mining brush")]
++    [SerializeField, Min(0.1f)] private float radius = 1.75f;
++    [SerializeField, Min(0.01f)] private float strengthPerPulse = 1.35f;
++    [SerializeField, Min(0.02f)] private float secondsBetweenPulses = 0.12f;
++    [SerializeField, Range(0f, 1f)] private float pushIntoSurface = 0.35f;
++
++    private float nextMiningTime;
++
++    private void Awake()
++    {
++        if (playerCamera == null)
++        {
++            playerCamera = Camera.main;
++        }
++    }
++
++    private void Update()
++    {
++        Mouse mouse = Mouse.current;
++        if (mouse == null || !mouse.leftButton.isPressed || Time.time < nextMiningTime)
++        {
++            return;
++        }
++
++        nextMiningTime = Time.time + secondsBetweenPulses;
++        TryMine();
++    }
++
++    private void TryMine()
++    {
++        if (playerCamera == null)
++        {
++            Debug.LogWarning("VoxelTerrainMiner needs a player camera.", this);
++            return;
++        }
++
++        Ray ray = new Ray(playerCamera.transform.position, playerCamera.transform.forward);
++        if (!Physics.Raycast(
++                ray,
++                out RaycastHit hit,
++                maximumDistance,
++                mineableLayers,
++                QueryTriggerInteraction.Ignore))
++        {
++            return;
++        }
++
++        VoxelTerrain terrain = hit.collider.GetComponentInParent<VoxelTerrain>();
++        if (terrain == null)
++        {
++            return;
++        }
++
++        // Move the brush centre slightly inside the rock so a click removes volume
++        // instead of merely shaving the outermost surface.
++        Vector3 miningCentre = hit.point - hit.normal * (radius * pushIntoSurface);
++        terrain.MineSphere(miningCentre, radius, strengthPerPulse);
++    }
++}
+diff --git a/README_VOXEL_TERRAIN_V0.md b/README_VOXEL_TERRAIN_V0.md
+new file mode 100644
+index 0000000..4ecdf9a
+--- /dev/null
++++ b/README_VOXEL_TERRAIN_V0.md
+@@ -0,0 +1,67 @@
++# SeedShip — Voxel Terrain V0
++
++This patch adds the first isolated destructible-terrain experiment. It does not change the atmosphere, construction, player movement, scenes, packages, or project settings.
++
++## What V0 proves
++
++- A 3D density field can represent solid ground and empty space.
++- The density field can be converted into a runtime triangle mesh.
++- The same mesh can drive a `MeshCollider`.
++- A spherical mining brush can remove density.
++- The visual mesh and collision can be rebuilt after mining.
++
++## Unity setup
++
++1. Copy `Assets/Scripts/VoxelTerrain` into the project and let Unity compile.
++2. Select the existing `VoxelTerrain` GameObject.
++3. Add the `VoxelTerrain` component. Its `RequireComponent` attribute will ensure the object has a `MeshFilter`, `MeshRenderer`, and `MeshCollider`.
++4. Keep the plain terrain material assigned to the `MeshRenderer`.
++5. Add `VoxelTerrainMiner` to the player GameObject.
++6. Drag the player's camera Transform/GameObject into the miner's **Player Camera** field. It will also try `Camera.main` automatically.
++7. Put the `VoxelTerrain` object near the world origin. The generated mound is centred on its Transform.
++8. Put the player above and beside the mound, enter Play Mode, and hold left mouse while looking at the terrain.
++
++Suggested starting placement:
++
++- `VoxelTerrain`: `(0, 0, 0)`
++- Player: approximately `(0, 12, -12)`
++
++The existing temporary floor can remain underneath the mound.
++
++## Main files
++
++### `VoxelTerrain.cs`
++
++Owns the density array, generates the initial mound, applies spherical mining edits, rebuilds the mesh, and refreshes collision.
++
++### `MarchingTetrahedraMesher.cs`
++
++Reads groups of density samples and creates triangles wherever values cross the surface level. Marching tetrahedra is used for V0 because its cases are compact enough to inspect; later we can replace it with Marching Cubes without changing the basic density-field idea.
++
++### `VoxelTerrainMiner.cs`
++
++Uses the project's Input System package and a camera raycast. It finds the struck `VoxelTerrain`, pushes a spherical brush slightly inside the surface, and asks the terrain to remove density.
++
++## Expected limitations
++
++These are intentional V0 limitations, not bugs:
++
++- One terrain volume, not chunks.
++- Rebuilds the entire mesh and collider after every mining pulse.
++- No saving.
++- No ore.
++- No atmosphere integration yet.
++- No background jobs or LOD.
++- Duplicated triangle vertices and faceted lighting.
++- The initial terrain is a contained mound rather than a full map.
++
++## First test
++
++Success is simply:
++
++1. A grey mound appears.
++2. The player collides with it.
++3. Holding left mouse removes rounded bites.
++4. The player can move into the resulting cavity.
++
++Do not tune visuals or add other systems until those four behaviours work.
